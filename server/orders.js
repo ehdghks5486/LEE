@@ -361,9 +361,22 @@ function updateOrder(db, user, id, body) {
   const sets = [];
   const params = [];
 
-  const specChanged = SPEC_FIELDS.some((k) => body[k] !== undefined && String(body[k]) !== String(order[k]));
+  // 관리자: 업체 주문의 업체를 바로잡기 (단가도 새 업체 기준으로 다시 계산)
+  let vendorId = order.vendor_id;
+  if (user.role === 'admin' && body.vendor_id !== undefined && Number(body.vendor_id) !== order.vendor_id) {
+    if (order.source !== 'vendor') throw new HttpError(400, '업체 주문만 업체를 바꿀 수 있습니다.');
+    if (!editableStatuses.includes(order.status)) throw new HttpError(409, `현재 상태(${STATUSES[order.status]})에서는 업체를 바꿀 수 없습니다.`);
+    const v = db.prepare('SELECT id FROM vendors WHERE id = ?').get(Number(body.vendor_id));
+    if (!v) throw new HttpError(400, '존재하지 않는 업체입니다.');
+    vendorId = v.id;
+    changes.vendor_id = { from: order.vendor_id, to: vendorId };
+    sets.push('vendor_id = ?');
+    params.push(vendorId);
+  }
+
+  const specChanged = vendorId !== order.vendor_id || SPEC_FIELDS.some((k) => body[k] !== undefined && String(body[k]) !== String(order[k]));
   if (specChanged) {
-    const vendor = db.prepare('SELECT * FROM vendors WHERE id = ?').get(order.vendor_id);
+    const vendor = db.prepare('SELECT * FROM vendors WHERE id = ?').get(vendorId);
     const merged = {};
     for (const k of SPEC_FIELDS) merged[k] = body[k] !== undefined ? body[k] : order[k];
     const result = quoteFor(db, merged, vendor);

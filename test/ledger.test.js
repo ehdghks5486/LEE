@@ -104,3 +104,21 @@ test('장부에 새 앱 주문도 함께 (취소 제외, 입금은 승인 여부
   await admin('POST', `/api/orders/${a.id}/status`, { status: 'approved' });
   assert.equal((await admin('GET', '/api/ledger?month=all')).data.rows.find((r) => r.order_id === a.id).paid, true);
 });
+
+test('관리자가 업체 주문의 업체를 바로잡기', async () => {
+  const admin = client();
+  await admin('POST', '/api/auth/login', { username: 'admin', password: 'admin1234' });
+  const vendor = client();
+  await vendor('POST', '/api/auth/login', { username: 'vendor', password: 'vendor1234' });
+  const o = (await vendor('POST', '/api/orders', {
+    product_type: 'single', width_mm: 2018, height_mm: 2096, frame_color: 'white', fabric_color: 'white',
+    recipient_name: '(주)가상건설', recipient_phone: '010-3333-1256', address: '포항시 1',
+  })).data.order;
+  const nv = (await admin('POST', '/api/vendors', { name: '(주)가상건설', unit_price_per_sqm: 88000 })).data.vendor;
+  const r = await admin('PATCH', `/api/orders/${o.id}`, { vendor_id: nv.id });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  const d = (await admin('GET', `/api/orders/${o.id}`)).data.order;
+  assert.equal(d.vendor_name, '(주)가상건설');
+  assert.equal(d.unit_price, 88000);
+  assert.equal((await vendor('PATCH', `/api/orders/${o.id}`, { vendor_id: 1 })).status === 200 && (await admin('GET', `/api/orders/${o.id}`)).data.order.vendor_id !== nv.id, false, '업체 계정은 업체를 못 바꿈');
+});
