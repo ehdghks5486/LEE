@@ -323,7 +323,7 @@ const SYSTEM_ACTOR = { id: null, role: 'admin', name: '스마트스토어 연동
  * 스마트스토어 주문 → 내부 주문 생성.
  * 금액은 네이버 결제 금액을 그대로 쓰고(업체 단가 미적용), 제작원가만 내부 기준으로 계산합니다.
  */
-function createSmartstoreOrder(db, { spec, recipient, amounts, external_ref, install_note, admin_memo, actor }) {
+function createSmartstoreOrder(db, { spec, recipient, amounts, external_ref, install_note, admin_memo, actor, delivery_cost, note }) {
   const result = quoteFor(db, spec, null);
   if (!result.ok) throw new HttpError(400, result.errors.join(' '), { errors: result.errors });
   const q = { ...result.quote };
@@ -335,11 +335,11 @@ function createSmartstoreOrder(db, { spec, recipient, amounts, external_ref, ins
   q.total_amount = productAmount + shippingFee;
   q.unit_price = q.billed_area_sqm * q.quantity > 0 ? Math.round(productAmount / (q.billed_area_sqm * q.quantity)) : 0;
   const orderId = insertOrder(db, {
-    source: 'smartstore', external_ref, vendor_id: null, quote: q, delivery_cost: Number(getSettings(db).smartstore_delivery_cost) || 0,
+    source: 'smartstore', external_ref, vendor_id: null, quote: q, delivery_cost: delivery_cost ?? (Number(getSettings(db).smartstore_delivery_cost) || 0),
     recipient_name: recipient.name, recipient_phone: recipient.phone, zip_code: recipient.zip_code ?? null,
     address: recipient.address, address_detail: recipient.address_detail ?? null, install_note: install_note ?? null,
     admin_memo: admin_memo ?? null, created_by: actor && actor.id ? actor.id : null,
-  }, actor || SYSTEM_ACTOR, `스마트스토어 주문 수집 (상품주문번호 ${external_ref})`);
+  }, actor || SYSTEM_ACTOR, note || `스마트스토어 주문 수집 (상품주문번호 ${external_ref})`);
   return getOrderRow(db, orderId);
 }
 

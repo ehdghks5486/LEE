@@ -116,4 +116,9 @@ function setPaid(db, id, paid) {
   return r.changes > 0;
 }
 
-module.exports = { createImportKey, useImportKey, importEntries, listLedger, setPaid };
+/** 직접 넣은 장부 줄(이전 앱·오프라인)만 지운다. 주문에서 온 줄은 장부 표에 없어서 지워지지 않는다. */
+function removeEntry(db, id) {
+  return db.prepare('DELETE FROM ledger_entries WHERE id = ?').run(String(id)).changes > 0;
+}
+
+module.exports = { createImportKey, useImportKey, importEntries, listLedger, setPaid, removeEntry };

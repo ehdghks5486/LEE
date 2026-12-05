@@ -382,7 +382,7 @@ function createApp({ dbPath, secureCookies = false, smartstore = {}, autoStart =
     requireRole(ctx.user, 'admin');
     const spec = {};
     for (const k of ['product_type', 'width_mm', 'height_mm', 'frame_color', 'fabric_color']) if (ctx.body[k] !== undefined && ctx.body[k] !== '') spec[k] = ctx.body[k];
-    const order = sync.tryImport(ctx.params.pid, spec, ctx.user);
+    const order = sync.tryImport(ctx.params.pid, spec, ctx.user, Array.isArray(ctx.body.items) ? ctx.body.items : null);
     json(ctx.res, 201, { order: orders.serializeOrder(order, 'admin') });
   });
   router.add('POST', '/api/smartstore/orders/:pid/ignore', async (ctx) => {
@@ -590,6 +590,11 @@ function createApp({ dbPath, secureCookies = false, smartstore = {}, autoStart =
   router.add('PATCH', '/api/ledger/:id', async (ctx) => {
     requireRole(ctx.user, 'admin');
     if (!ledger.setPaid(db, ctx.params.id, !!ctx.body.paid)) throw new HttpError(404, '장부 기록을 찾을 수 없습니다.');
+    json(ctx.res, 200, { ok: true });
+  });
+  router.add('DELETE', '/api/ledger/:id', async (ctx) => {
+    requireRole(ctx.user, 'admin');
+    if (!ledger.removeEntry(db, ctx.params.id)) throw new HttpError(404, '장부 기록을 찾을 수 없습니다. 주문으로 들어온 줄은 주문을 취소해야 빠집니다.');
     json(ctx.res, 200, { ok: true });
   });
   router.add('POST', '/api/ledger/import-key', async (ctx) => {

@@ -624,13 +624,35 @@
             box.innerHTML = `<form class="card" style="margin-top:10px;background:#f8f9fb">
               <div class="notice">옵션에서 읽지 못한 항목을 채우고 등록하면 주문이 "접수" 상태로 생성됩니다. 고객에게 치수를 확인한 뒤 진행하세요.</div>
               ${specFields(m, { product_type: spec.product_type, width_mm: spec.width_mm, height_mm: spec.height_mm, frame_color: spec.frame_color, fabric_color: spec.fabric_color, quantity: row.quantity })}
+              <label class="f" style="margin-top:10px"><span>크기가 다른 여러 장이면 (한 줄에 한 장: 가로cm 세로cm 판매금액)</span>
+                <textarea name="split_lines" rows="4" placeholder="124.8 226.8 330600&#10;71.3 72.8 148200"></textarea></label>
+              <div class="small muted split-sum"></div>
               <div class="error"></div>
               <div class="actions"><button class="btn primary" type="submit">주문 등록</button></div></form>`;
             const form = box.querySelector('form');
+            form.noValidate = true;
             form.querySelector('input[name=quantity]').readOnly = true;
+            const parseSplit = () => form.split_lines.value.split(/\r?\n/).map((l) => l.replace(/(\d),(?=\d{3})/g, '$1').replace(/[^\d.]+/g, ' ').trim()).filter(Boolean).map((l, i) => {
+              const [w, h, amount] = l.split(' ').map(Number).slice(-3); // 「1번 : 124.8 × 226.8cm 330,600원」처럼 번호가 붙어도 마지막 숫자 셋만
+              if (!(w > 0 && h > 0 && amount >= 0)) throw new Error(`${i + 1}번째 줄을 「가로 세로 금액」으로 적어 주세요.`);
+              return { width_mm: Math.round(w * 10), height_mm: Math.round(h * 10), product_amount: amount };
+            });
+            form.split_lines.oninput = () => {
+              const el = form.querySelector('.split-sum');
+              try { const items = parseSplit(); const sum = items.reduce((a, x) => a + x.product_amount, 0); el.textContent = items.length ? `${items.length}장 · 합계 ${won(sum)} (결제 ${won(row.payment_amount)})` : ''; el.classList.toggle('error', items.length > 0 && sum !== row.payment_amount); }
+              catch (err) { el.textContent = err.message; el.classList.add('error'); }
+            };
             form.onsubmit = async (e) => {
               e.preventDefault();
-              try { const res = await api('POST', `/api/smartstore/orders/${pid}/import`, formData(form)); toast(`주문 ${res.order.order_no} 등록`); go(`/orders/${res.order.id}`); }
+              try {
+                const body = formData(form);
+                delete body.split_lines;
+                const items = parseSplit();
+                if (items.length) { body.items = items; delete body.width_mm; delete body.height_mm; }
+                const res = await api('POST', `/api/smartstore/orders/${pid}/import`, body);
+                toast(items.length ? `${items.length}장으로 나눠 등록 (${res.order.order_no} 외)` : `주문 ${res.order.order_no} 등록`);
+                go(`/orders/${res.order.id}`);
+              }
               catch (err) { form.querySelector('.error').textContent = err.message; }
             };
           }
@@ -677,10 +699,17 @@
           </div>
           ${e.phone || e.address ? `<div class="small muted">${esc(e.phone || '')}${e.phone && e.address ? ' · ' : ''}${esc(e.address || '')}</div>` : ''}
           ${e.memo ? `<div class="small">${esc(e.memo)}</div>` : ''}
+          ${e.order_id ? '' : `<div class="actions" style="margin-top:6px"><button class="btn sm" data-del="${esc(e.id)}" data-name="${esc(e.name || '')}">줄 삭제</button></div>`}
         </div>`).join('') : `<div class="empty">${unpaid ? '미입금 기록이 없습니다.' : '장부 기록이 없습니다.'}</div>`}`;
     const goWith = (q) => go(`/ledger?${new URLSearchParams({ month: data.month, unpaid: unpaid ? '1' : '', ...q })}`);
     document.getElementById('lMonth').onchange = (e) => goWith({ month: e.target.value });
     document.getElementById('lUnpaid').onclick = () => goWith({ unpaid: unpaid ? '' : '1' });
+    main.querySelectorAll('[data-del]').forEach((b) => (b.onclick = async () => {
+      if (!confirm(`${b.dataset.name || '이'} 장부 줄을 지울까요? 되돌릴 수 없습니다.`)) return;
+      busy(b, true);
+      try { await api('DELETE', `/api/ledger/${encodeURIComponent(b.dataset.del)}`, {}); toast('지웠습니다.'); render(); }
+      catch (err) { toast(err.message, true); busy(b, false); }
+    }));
     main.querySelectorAll('[data-paid]').forEach((b) => (b.onclick = async () => {
       busy(b, true);
       try { await api('PATCH', `/api/ledger/${encodeURIComponent(b.dataset.paid)}`, { paid: b.dataset.v === '1' }); render(); }

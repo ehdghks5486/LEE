@@ -240,6 +240,7 @@ function openDatabase(dbPath) {
     if (!db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${type}`);
   };
   addColumn('smartstore_orders', 'merged_into', 'TEXT'); // 추가상품이 합산된 블라인드 상품주문번호
+  addColumn('smartstore_orders', 'split_count', 'INTEGER NOT NULL DEFAULT 0'); // 한 상품주문을 크기별 여러 주문으로 나눠 등록했으면 그 장수
   addColumn('orders', 'delivery_cost', 'INTEGER NOT NULL DEFAULT 0'); // 우리가 내는 택배비 (스마트스토어 주문)
   seed(db);
   return db;

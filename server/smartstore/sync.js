@@ -153,12 +153,13 @@ function createSync({ db, client, mode, pollMinutes = 5, logger = console, onEve
     };
   }
 
-  function tryImport(pid, specOverride, actor) {
+  function tryImport(pid, specOverride, actor, items) {
     const row = getRow(pid);
     if (!row) throw new HttpError(404, '스마트스토어 주문을 찾을 수 없습니다.');
     if (row.order_id) throw new HttpError(409, '이미 내부 주문으로 등록된 상품주문입니다.');
     const raw = JSON.parse(row.raw || '{}');
     const base = { ...JSON.parse(row.parsed_spec || '{}'), ...(specOverride || {}) };
+    if (Array.isArray(items) && items.length) return importSplit(row, raw, base, items, actor);
     const spec = { ...base, quantity: piecesFor(base, row.quantity) };
     const po = raw.productOrder || {};
     const recipient = recipientFrom(raw.shippingAddress || {}, raw.order || {}, po);
@@ -173,6 +174,48 @@ function createSync({ db, client, mode, pollMinutes = 5, logger = console, onEve
     });
     db.prepare("UPDATE smartstore_orders SET order_id = ?, import_status = 'imported', updated_at = datetime('now','localtime') WHERE product_order_id = ?").run(order.id, pid);
     return order;
+  }
+
+  /**
+   * 한 상품주문에 크기가 다른 블라인드 여러 장이 묶여 온 경우(예: 상담 뒤 「최종제작 사이즈」 옵션 하나로 결제)
+   * 장마다 주문을 따로 만든다. 1번 주문만 네이버 상품주문에 연결돼 발주확인·발송처리를 맡고,
+   * 나머지는 네이버와 연결하지 않는다. 우리가 내는 택배비도 1번 주문에만 잡는다. 금액 합계는 결제 금액과 같아야 한다.
+   */
+  function importSplit(row, raw, base, items, actor) {
+    const pid = row.product_order_id;
+    if (items.length > 20) throw new HttpError(400, '한 번에 20장까지 나눌 수 있습니다.');
+    const list = items.map((it, i) => {
+      const amount = Math.round(Number(it.product_amount));
+      if (!(amount >= 0)) throw new HttpError(400, `${i + 1}번 금액을 확인해 주세요.`);
+      const spec = { ...base, quantity: 1 };
+      for (const k of ['product_type', 'width_mm', 'height_mm', 'frame_color', 'fabric_color']) if (it[k] !== undefined && it[k] !== '') spec[k] = it[k];
+      const q = orders.quoteFor(db, spec, null);
+      if (!q.ok) throw new HttpError(400, `${i + 1}번: ${q.errors.join(' ')}`);
+      return { spec, amount };
+    });
+    const sum = list.reduce((a, x) => a + x.amount, 0);
+    if (sum !== row.payment_amount) {
+      throw new HttpError(400, `금액 합계 ${sum.toLocaleString('ko-KR')}원이 네이버 결제 금액 ${row.payment_amount.toLocaleString('ko-KR')}원과 다릅니다.`);
+    }
+    const po = raw.productOrder || {};
+    const recipient = recipientFrom(raw.shippingAddress || {}, raw.order || {}, po);
+    const installNote = [po.shippingMemo, po.productOption ? `옵션: ${po.productOption}` : null].filter(Boolean).join('\n');
+    const n = list.length;
+    const who = row.orderer_name ? `스마트스토어 주문자: ${row.orderer_name} · ` : '';
+    const created = list.map((x, i) => orders.createSmartstoreOrder(db, {
+      spec: x.spec, recipient,
+      amounts: { product_amount: x.amount, shipping_fee: i === 0 ? row.delivery_fee : 0 },
+      external_ref: i === 0 ? pid : null,
+      install_note: installNote,
+      admin_memo: `${who}상품주문 ${pid} 를 ${n}장으로 나눈 ${i + 1}번${i === 0 ? ' (네이버 발주확인·발송처리는 이 주문이 맡음)' : ' (네이버 연결 없음, 1번 주문과 같이 보냄)'}`,
+      delivery_cost: i === 0 ? undefined : 0,
+      note: `스마트스토어 주문 수집 (상품주문번호 ${pid}, ${n}장 중 ${i + 1}번)`,
+      actor,
+    }));
+    db.prepare("UPDATE smartstore_orders SET order_id = ?, import_status = 'imported', split_count = ?, updated_at = datetime('now','localtime') WHERE product_order_id = ?").run(created[0].id, n, pid);
+    const nos = created.map((o) => o.order_no).join(', ');
+    for (const o of created) orders.systemNote(db, o.id, `같은 네이버 상품주문에서 나눈 주문: ${nos}`);
+    return created[0];
   }
 
   async function pullPaid() {
@@ -247,7 +290,7 @@ function createSync({ db, client, mode, pollMinutes = 5, logger = console, onEve
   function fixPieceCounts() {
     const rows = db.prepare(
       `SELECT s.product_order_id, s.quantity AS naver_qty, s.parsed_spec, o.id FROM smartstore_orders s JOIN orders o ON o.id = s.order_id
-       WHERE s.import_status = 'imported' AND o.source = 'smartstore' AND o.status IN ('received', 'on_hold')`
+       WHERE s.split_count = 0 AND s.import_status = 'imported' AND o.source = 'smartstore' AND o.status IN ('received', 'on_hold')`
     ).all();
     for (const r of rows) {
       const o = orders.getOrderRow(db, r.id);
@@ -270,7 +313,7 @@ function createSync({ db, client, mode, pollMinutes = 5, logger = console, onEve
   function fixSaleAmounts() {
     const rows = db.prepare(
       `SELECT s.product_order_id, s.raw, s.order_id FROM smartstore_orders s JOIN orders o ON o.id = s.order_id
-       WHERE s.import_status = 'imported' AND o.source = 'smartstore' AND o.status != 'cancelled'`
+       WHERE s.split_count = 0 AND s.import_status = 'imported' AND o.source = 'smartstore' AND o.status != 'cancelled'`
     ).all();
     const setRowAmount = db.prepare('UPDATE smartstore_orders SET payment_amount = ? WHERE product_order_id = ?');
     for (const r of rows) {
