@@ -7,6 +7,23 @@
  */
 const webpush = require('web-push');
 
+/**
+ * 알림 주소는 브라우저 회사의 푸시 서버만 받는다.
+ * 아무 주소나 받으면 로그인한 사람이 이 서버를 시켜 다른 곳(내부망 포함)으로 요청을 보내게 할 수 있다.
+ */
+const PUSH_HOSTS = [
+  /^fcm\.googleapis\.com$/, // 크롬·삼성 인터넷·새 엣지
+  /^jmt17\.google\.com$/, // 크롬 일부 판
+  /^([a-z0-9-]+\.)*push\.apple\.com$/, // 아이폰·맥 사파리
+  /^([a-z0-9-]+\.)*push\.services\.mozilla\.com$/, // 파이어폭스
+  /^([a-z0-9-]+\.)*notify\.windows\.com$/, // 윈도 엣지
+];
+function isPushEndpoint(endpoint) {
+  let u;
+  try { u = new URL(endpoint); } catch { return false; }
+  return u.protocol === 'https:' && !u.port && !u.username && !u.password && PUSH_HOSTS.some((re) => re.test(u.hostname));
+}
+
 function createPush({ db, sendImpl, logger = console }) {
   const getState = (k) => db.prepare('SELECT value FROM sync_state WHERE key = ?').get(k)?.value;
   const setState = (k, v) => db.prepare('INSERT INTO sync_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(k, v);
@@ -28,7 +45,7 @@ function createPush({ db, sendImpl, logger = console }) {
   function subscribe(user, sub, userAgent) {
     const endpoint = String(sub?.endpoint || '');
     const { p256dh, auth } = sub?.keys || {};
-    if (!/^https:\/\//.test(endpoint) || !p256dh || !auth) throw Object.assign(new Error('알림 구독 정보가 올바르지 않습니다.'), { status: 400 });
+    if (!isPushEndpoint(endpoint) || !p256dh || !auth) throw Object.assign(new Error('알림 구독 정보가 올바르지 않습니다.'), { status: 400 });
     // 같은 휴대폰에 다른 계정이 로그인하면 그 계정으로 옮긴다
     db.prepare(
       `INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth, user_agent) VALUES (?, ?, ?, ?, ?)
@@ -38,6 +55,10 @@ function createPush({ db, sendImpl, logger = console }) {
   }
   function unsubscribe(user, endpoint) {
     db.prepare('DELETE FROM push_subscriptions WHERE endpoint = ? AND user_id = ?').run(String(endpoint || ''), user.id);
+  }
+  /** 비밀번호 변경·비활성화 때 그 계정의 알림을 끊는다. keepEndpoint 는 지금 쓰는 기기 (그 계정 것일 때만 남는다) */
+  function revoke(userId, keepEndpoint) {
+    db.prepare('DELETE FROM push_subscriptions WHERE user_id = ? AND endpoint != ?').run(userId, String(keepEndpoint || ''));
   }
   const countFor = (user) => db.prepare('SELECT COUNT(*) AS n FROM push_subscriptions WHERE user_id = ?').get(user.id).n;
 
@@ -50,6 +71,8 @@ function createPush({ db, sendImpl, logger = console }) {
     };
     let sent = 0;
     for (const r of rows) {
+      // 이 검사가 생기기 전에 등록된 이상한 주소도 보내지 않고 지운다
+      if (!isPushEndpoint(r.endpoint)) { db.prepare('DELETE FROM push_subscriptions WHERE id = ?').run(r.id); continue; }
       try {
         await send({ endpoint: r.endpoint, keys: { p256dh: r.p256dh, auth: r.auth } }, payload, options);
         db.prepare("UPDATE push_subscriptions SET last_ok_at = datetime('now','localtime') WHERE id = ?").run(r.id);
@@ -78,7 +101,7 @@ function createPush({ db, sendImpl, logger = console }) {
     return deliver(db.prepare('SELECT * FROM push_subscriptions WHERE user_id = ?').all(user.id), msg);
   }
 
-  return { publicKey, rememberSite, subscribe, unsubscribe, countFor, notify, notifyUser };
+  return { publicKey, rememberSite, subscribe, unsubscribe, revoke, countFor, notify, notifyUser };
 }
 
-module.exports = { createPush };
+module.exports = { createPush, isPushEndpoint };

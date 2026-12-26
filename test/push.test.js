@@ -10,7 +10,7 @@ const fakeSend = async (sub, payload) => {
   if (sub.endpoint.includes('gone')) { const e = new Error('Gone'); e.statusCode = 410; throw e; }
   sent.push({ endpoint: sub.endpoint, ...JSON.parse(payload) });
 };
-const subFor = (name) => ({ endpoint: `https://push.example/${name}`, keys: { p256dh: 'p', auth: 'a' } });
+const subFor = (name) => ({ endpoint: `https://fcm.googleapis.com/fcm/send/${name}`, keys: { p256dh: 'p', auth: 'a' } });
 const titlesTo = (who) => sent.filter((s) => s.endpoint.endsWith('/' + who)).map((s) => s.title);
 const tick = () => new Promise((r) => setTimeout(r, 30));
 

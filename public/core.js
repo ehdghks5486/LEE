@@ -32,6 +32,7 @@
     let data = {};
     try { data = await res.json(); } catch { /* empty */ }
     if (res.status === 401 && state.user) {
+      pushSyncedFor = null;
       state.user = null;
       state.meta = null;
       render();
@@ -111,7 +112,7 @@
       <main id="main"></main>`;
     app.querySelector('[data-action=logout]').onclick = async () => {
       await disablePush().catch(() => {}); // 같은 휴대폰에 다른 계정이 로그인해도 이전 계정 알림이 가지 않게
-      await api('POST', '/api/auth/logout', {}); state.user = null; state.meta = null; go('/'); render();
+      await api('POST', '/api/auth/logout', {}); pushSyncedFor = null; state.user = null; state.meta = null; go('/'); render();
     };
     app.querySelector('[data-action=password]').onclick = () => go('/password');
     app.querySelector('[data-action=notify]').onclick = () => go('/notifications');
@@ -188,8 +189,23 @@
     });
   }
 
+  /**
+   * 비밀번호를 바꾸면 서버가 다른 기기의 알림을 끊는다. 그 기기에서 다시 로그인하면 이어지게,
+   * 이미 알림을 켜 둔 기기는 앱을 연 뒤 한 번 서버에 다시 등록한다 (화면엔 켜짐인데 안 오는 일을 막는다).
+   */
+  let pushSyncedFor = null;
+  async function resyncPush() {
+    if (!state.user || pushSyncedFor === state.user.id || !pushSupported() || Notification.permission !== 'granted') return;
+    const sub = await currentPushSub();
+    if (!sub || !state.user) return;
+    const uid = state.user.id;
+    await api('POST', '/api/push/subscribe', { subscription: sub.toJSON() });
+    pushSyncedFor = uid;
+  }
+
   // 주문 목록 위: 아직 알림을 안 켠 휴대폰에 한 번 권하기 (「나중에」 누르면 그 기기에서는 다시 안 띄움)
   async function showPushPrompt(box) {
+    resyncPush().catch(() => {});
     try {
       if (!pushSupported() || Notification.permission === 'denied' || localStorage.getItem('pushPromptDismissed')) return;
       if (await currentPushSub()) return;
@@ -250,7 +266,13 @@
       e.preventDefault();
       const d = formData(form);
       if (d.new_password !== d.confirm) { document.getElementById('pwErr').textContent = '새 비밀번호가 일치하지 않습니다.'; return; }
-      try { await api('POST', '/api/auth/password', d); toast('비밀번호가 변경되었습니다.'); go('/orders'); }
+      try {
+        // 지금 이 기기의 알림은 남기도록 알림 주소를 같이 보낸다. 다른 기기는 로그아웃되고 알림도 꺼진다
+        // (서비스워커가 준비되지 않은 브라우저에서 멈추지 않게 1.5초까지만 기다린다)
+        const sub = await Promise.race([currentPushSub().catch(() => null), new Promise((ok) => setTimeout(ok, 1500))]);
+        await api('POST', '/api/auth/password', { ...d, push_endpoint: sub?.endpoint });
+        toast('비밀번호가 변경되었습니다. 다른 기기는 로그아웃됩니다.'); go('/orders');
+      }
       catch (err) { document.getElementById('pwErr').textContent = err.message; }
     };
   }

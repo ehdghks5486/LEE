@@ -37,6 +37,15 @@ function json(res, status, body, headers = {}) {
   res.end(data);
 }
 
+/**
+ * 브라우저는 상태 변경 요청에 Origin 을 붙인다. 있으면 이 앱 주소와 같아야 한다.
+ * Origin 이 없는 요청은 브라우저의 교차 사이트 요청이 아니므로(서버 간 호출·시험) 통과시킨다.
+ */
+function isSameOrigin(req) {
+  if (req.headers.origin === undefined) return true;
+  try { return new URL(req.headers.origin).host === String(req.headers.host || '').toLowerCase(); } catch { return false; }
+}
+
 function readBody(req, limit = 256 * 1024) {
   return new Promise((resolve, reject) => {
     let size = 0;
@@ -239,11 +248,14 @@ function createApp({ dbPath, secureCookies = false, smartstore = {}, autoStart =
 
   router.add('POST', '/api/auth/password', async (ctx) => {
     requireRole(ctx.user);
-    const { current_password, new_password } = ctx.body;
+    const { current_password, new_password, push_endpoint } = ctx.body;
     const row = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(ctx.user.id);
     if (!verifyPassword(current_password || '', row.password_hash)) throw new HttpError(400, '현재 비밀번호가 올바르지 않습니다.');
     validatePassword(new_password);
     db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(new_password), ctx.user.id);
+    // 비밀번호를 바꾸면 지금 이 기기만 남기고 다른 기기의 로그인과 알림을 끊는다
+    db.prepare('DELETE FROM sessions WHERE user_id = ? AND token != ?').run(ctx.user.id, ctx.user.token);
+    push.revoke(ctx.user.id, push_endpoint);
     json(ctx.res, 200, { ok: true });
   });
 
@@ -519,8 +531,12 @@ function createApp({ dbPath, secureCookies = false, smartstore = {}, autoStart =
       validatePassword(b.password);
       db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(b.password), id);
       db.prepare('DELETE FROM sessions WHERE user_id = ? AND token != ?').run(id, ctx.user.token);
+      push.revoke(id);
     }
-    if (!active) db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
+    if (!active) {
+      db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
+      push.revoke(id);
+    }
     json(ctx.res, 200, { user: db.prepare('SELECT id, username, role, name, vendor_id, active, created_at FROM users WHERE id = ?').get(id) });
   });
 
@@ -626,13 +642,14 @@ function createApp({ dbPath, secureCookies = false, smartstore = {}, autoStart =
         const m = router.match(req.method, pathname);
         if (!m) throw new HttpError(404, 'API 경로를 찾을 수 없습니다.');
         const user = auth.getSessionUser(db, req);
-        // CSRF 완화: 상태 변경 요청은 same-origin fetch(JSON)만 허용
+        // CSRF 방지: 상태 변경 요청은 이 앱 화면에서 보낸 JSON 만 허용한다 (다른 *.sslip.io 주소도 다른 사이트로 본다)
         let body = {};
         if (!['GET', 'HEAD'].includes(req.method)) {
-          const ct = String(req.headers['content-type'] || '');
+          const ct = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
           // 장부 옮기기만 예외: 다른 주소(이전 앱)에서 보내므로 text/plain 으로 온다. 대신 일회용 키가 있어야 한다.
           const isLedgerImport = req.method === 'POST' && pathname === '/api/ledger/import';
-          if (!ct.includes('application/json') && !(isLedgerImport && ct.startsWith('text/plain'))) throw new HttpError(415, 'application/json 요청만 허용됩니다.');
+          if (ct !== 'application/json' && !(isLedgerImport && ct === 'text/plain')) throw new HttpError(415, 'application/json 요청만 허용됩니다.');
+          if (!isLedgerImport && !isSameOrigin(req)) throw new HttpError(403, '다른 사이트에서 보낸 요청은 받지 않습니다.');
           body = await readBody(req, isLedgerImport ? 2 * 1024 * 1024 : undefined);
           if (typeof body !== 'object' || body === null || Array.isArray(body)) throw new HttpError(400, 'JSON 객체가 필요합니다.');
         }

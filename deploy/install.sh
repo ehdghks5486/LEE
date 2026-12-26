@@ -48,6 +48,8 @@ cd "$APP_DIR"
 npm install --omit=dev --no-audit --no-fund --silent
 mkdir -p "$APP_DIR/data" "$APP_DIR/backups"
 chown -R "$SERVICE_USER:$SERVICE_USER" "$APP_DIR"
+# DB·백업에는 고객 정보와 로그인 정보가 있다: 서비스 계정만 열 수 있게
+chmod 700 "$APP_DIR/data" "$APP_DIR/backups"
 
 echo "==> 4/6 환경 설정 ($ENV_FILE)"
 PUBLIC_IP="$(curl -fsS https://api.ipify.org || curl -fsS https://ifconfig.me || true)"
@@ -96,6 +98,7 @@ ExecStart=/usr/bin/node --no-warnings=ExperimentalWarning server/index.js
 Restart=always
 RestartSec=3
 NoNewPrivileges=true
+UMask=0077
 ProtectSystem=full
 ReadWritePaths=$APP_DIR/data $APP_DIR/backups
 
@@ -108,7 +111,7 @@ systemctl restart blackout
 
 # 매일 03:30 DB 백업 (14일 보관)
 cat > /etc/cron.d/blackout-backup <<CRON
-30 3 * * * $SERVICE_USER cd $APP_DIR && /usr/bin/node --no-warnings=ExperimentalWarning server/backup.js >> $APP_DIR/backups/backup.log 2>&1
+30 3 * * * $SERVICE_USER umask 077 && cd $APP_DIR && /usr/bin/node --no-warnings=ExperimentalWarning server/backup.js >> $APP_DIR/backups/backup.log 2>&1
 CRON
 
 echo "==> 6/6 Caddy (HTTPS 자동 발급: https://$DOMAIN)"
